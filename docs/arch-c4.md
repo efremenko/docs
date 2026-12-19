@@ -2,8 +2,8 @@
 
 > Целевая архитектура системы «СОВ» на уровнях **System Context** и **Container**.
 > Документ описывает бизнес-ландшафт, логическую декомпозицию системы и границы
-> ответственности до начала разработки. Диаграммы построены в Mermaid и
-> открываются на весь экран по клику.
+> ответственности до начала разработки. Диаграммы построены в нотации C4
+> (Mermaid `C4Context` / `C4Container`) и открываются на весь экран по клику.
 
 ## 1. Уровень 1 — System Context
 
@@ -18,68 +18,56 @@
 ### 1.1. Диаграмма контекста
 
 ```mermaid
-flowchart LR
-    subgraph USERS["Пользователи"]
-        direction TB
-        MTZ["Сотрудник МТЗ<br/>кабинет: неликвид, задания,<br/>заявки, соглашения"]
-        HALL["Сотрудник торгового зала<br/>фактические остатки<br/>и комментарии"]
-        STORE["Кладовщик<br/>приёмка в буфер, пересчёт,<br/>расхождения"]
-        COMM["Коммерция<br/>дашборд неликвида<br/>и статусов возврата"]
-        SUP["Представитель поставщика<br/>портал: согласование заявок,<br/>СОВ и PDF"]
-    end
+C4Context
+    title System Context — система «СОВ»
 
-    subgraph SOV["Система «СОВ»"]
-        CORE["«СОВ»<br/>управление неликвидным стоком,<br/>ИИ-аудит расхождений,<br/>заявки и соглашения о возврате"]
-    end
+    Person(mtz, "Сотрудник МТЗ", "Выявляет неликвид, формирует задания, подтверждает позиции, ведёт заявки и контролирует выпуск СОВ")
+    Person(hall, "Сотрудник торгового зала", "Вносит фактические остатки и комментарии по заданию через Magic Link или из письма")
+    Person(store, "Кладовщик", "Принимает товар в буферной зоне, вносит фактические количества Б-02/У-01 и расхождения")
+    Person(comm, "Коммерция", "Отслеживает неликвидный сток, статусы заявок и соглашений, эффективность возвратов")
+    Person(sup, "Представитель поставщика", "Согласует или отклоняет заявки, получает СОВ и PDF-документ")
 
-    subgraph MASTER["Корпоративные мастер-системы ритейла"]
-        direction TB
-        PIM["PIM<br/>каталог SKU и ставки НДС"]
-        ERP["ERP<br/>закупки, партии, остатки"]
-        POS["POS / DWH<br/>история продаж"]
-        SCM["SCM<br/>«поставщик → магазин»,<br/>маршрутизация точек вывоза"]
-        SRM["SRM<br/>реквизиты юрлиц,<br/>контакты поставщиков"]
-        HR["HR / IDM<br/>сотрудники и роли"]
-    end
+    System(sov, "Система «СОВ»", "Управление неликвидным стоком, ИИ-аудит расхождений, заявки поставщику и соглашения о возврате")
 
-    subgraph PROCESS["Внешние сервисы процесса"]
-        direction TB
-        AI["ИИ-контролёр<br/>n8n + LLM Gateway"]
-        MAIL["Почтовый шлюз<br/>SMTP"]
-        EDO["Оператор ЭДО"]
-    end
+    Enterprise_Boundary(b_master, "Корпоративные мастер-системы ритейла") {
+        System_Ext(pim, "PIM", "Каталог SKU и ставки НДС")
+        System_Ext(erp, "ERP", "Закупки, партии поставок, складские остатки")
+        System_Ext(pos, "POS / DWH", "История продаж для расчёта неликвидности")
+        System_Ext(scm, "SCM", "Связки «поставщик → магазин» и маршрутизация точек вывоза")
+        System_Ext(srm, "SRM", "Реквизиты юридических лиц и контакты поставщиков")
+        System_Ext(hr, "HR / IDM", "Профили, подразделения и роли сотрудников")
+    }
 
-    MTZ -->|"HTTPS"| CORE
-    HALL -->|"Magic Link / HTTPS"| CORE
-    STORE -->|"Magic Link / HTTPS"| CORE
-    COMM -->|"HTTPS"| CORE
-    SUP -->|"HTTPS"| CORE
+    Enterprise_Boundary(b_process, "Внешние сервисы процесса") {
+        System_Ext(ai, "ИИ-контролёр", "n8n + LLM Gateway: анализ расхождений, классификация причин и рекомендации по подтверждённому количеству")
+        System_Ext(mail, "Почтовый шлюз", "SMTP: доставка Magic Link, уведомлений и печатных форм")
+        System_Ext(edo, "Оператор ЭДО", "Приём и регистрация СОВ, передача статусов подписания")
+    }
 
-    PIM -->|"SKU, ставки НДС"| CORE
-    ERP -->|"партии, цены, остатки"| CORE
-    POS -->|"история продаж"| CORE
-    SCM -->|"маршруты и точки вывоза"| CORE
-    SRM -->|"юрлица, контакты"| CORE
-    HR -->|"профили, роли"| CORE
+    Rel(mtz, sov, "Работает в личном кабинете", "HTTPS")
+    Rel(hall, sov, "Вносит фактические остатки по заданию", "Magic Link / HTTPS")
+    Rel(store, sov, "Принимает товар в буфер и завершает подсчёт", "Magic Link / HTTPS")
+    Rel(comm, sov, "Смотрит дашборд неликвида и возвратов", "HTTPS")
+    Rel(sup, sov, "Согласует заявки, получает СОВ и PDF", "HTTPS")
 
-    CORE -->|"задание на аудит (HTTPS/JSON)"| AI
-    AI -->|"результат аудита (callback)"| CORE
-    CORE -->|"Magic Link, уведомления, PDF (SMTP)"| MAIL
-    MAIL -.->|"Magic Link, уведомления"| MTZ
-    MAIL -.->|"Magic Link, PDF"| HALL
-    MAIL -.->|"Magic Link, PDF"| STORE
-    MAIL -.->|"PDF, уведомления"| SUP
-    CORE -->|"СОВ: PDF и метаданные"| EDO
-    EDO -.->|"статусы подписания"| CORE
+    Rel(pim, sov, "Передаёт каталог SKU и ставки НДС", "HTTPS/API")
+    Rel(erp, sov, "Передаёт партии, закупочные цены и остатки", "HTTPS/API")
+    Rel(pos, sov, "Передаёт агрегаты продаж", "HTTPS/API")
+    Rel(scm, sov, "Передаёт маршруты и точки вывоза", "HTTPS/API")
+    Rel(srm, sov, "Передаёт реквизиты юрлиц и контакты поставщиков", "HTTPS/API")
+    Rel(hr, sov, "Передаёт профили и роли сотрудников", "HTTPS/API")
 
-    classDef person fill:#e8f1ff,stroke:#2f5f9e,color:#0b2545;
-    classDef system fill:#1f5fbf,stroke:#17458f,color:#ffffff,stroke-width:2px;
-    classDef master fill:#f3f4f6,stroke:#6b7280,color:#111827;
-    classDef service fill:#fff4e5,stroke:#c27c0e,color:#5a3a00;
-    class MTZ,HALL,STORE,COMM,SUP person;
-    class CORE system;
-    class PIM,ERP,POS,SCM,SRM,HR master;
-    class AI,MAIL,EDO service;
+    Rel(sov, ai, "Отправляет задание на аудит расхождений", "HTTPS/JSON")
+    Rel(ai, sov, "Возвращает результат аудита (callback)", "HTTPS/JSON")
+    Rel(sov, mail, "Отправляет Magic Link, уведомления и печатные формы", "SMTP/MIME")
+    Rel(mail, mtz, "Доставляет уведомления", "e-mail")
+    Rel(mail, hall, "Доставляет Magic Link и PDF", "e-mail")
+    Rel(mail, store, "Доставляет Magic Link и PDF", "e-mail")
+    Rel(mail, sup, "Доставляет СОВ и уведомления", "e-mail")
+    Rel(sov, edo, "Передаёт СОВ: PDF и метаданные", "Защищённый обмен")
+    Rel(edo, sov, "Передаёт статусы подписания", "Защищённый обмен")
+
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="2")
 ```
 
 *Расшифровка ролей, внешних систем и протоколов — в таблицах 1.2 и 1.3.*
@@ -135,75 +123,62 @@ API интегрируется с мастер-системами и внешн�
 ### 2.1. Диаграмма контейнеров
 
 ```mermaid
-flowchart LR
-    subgraph USERS["Роли пользователей"]
-        direction TB
-        MTZ["Сотрудник МТЗ"]
-        HALL["Сотрудник торгового зала"]
-        STORE["Кладовщик"]
-        COMM["Коммерция"]
-        SUP["Представитель поставщика"]
-    end
+C4Container
+    title Container Diagram — система «СОВ»
 
-    subgraph SOV["Система «СОВ» — контейнеры"]
-        direction TB
-        WEB["Web-приложение SPA<br/>HTML5, CSS3, JavaScript"]
-        API["Backend API<br/>доменная логика, REST/JSON,<br/>Adapter / ACL, PDF, ЭДО"]
-        SCHED["Фоновый планировщик СОВ (Cron)<br/>плановые и догоняющие прогоны"]
-        DB[("Реляционная БД «СОВ»<br/>PostgreSQL: задания, заявки,<br/>СОВ, журнал прогонов")]
-    end
+    Person(mtz, "Сотрудник МТЗ", "Личный кабинет: неликвид, задания, заявки, СОВ")
+    Person(hall, "Сотрудник торгового зала", "Фактические остатки и комментарии по заданию")
+    Person(store, "Кладовщик", "Приёмка в буфер, пересчёт и расхождения")
+    Person(comm, "Коммерция", "Дашборд неликвида и статусов возврата")
+    Person(sup, "Представитель поставщика", "Согласование заявок, СОВ и PDF")
 
-    subgraph MASTER["Корпоративные мастер-системы ритейла"]
-        direction TB
-        PIM["PIM<br/>SKU, ставки НДС"]
-        ERP["ERP<br/>закупки, партии, остатки"]
-        POS["POS / DWH<br/>продажи"]
-        SCM["SCM<br/>маршруты и точки вывоза"]
-        SRM["SRM<br/>юрлица и контакты"]
-        HR["HR / IDM<br/>сотрудники и роли"]
-    end
+    System_Boundary(sov, "Система «СОВ»") {
+        Container(web, "Web-приложение SPA", "HTML5, CSS3, JavaScript", "Интерфейсы всех ролей: задания, заявки, соглашения, просмотр PDF")
+        Container(api, "Backend API", "REST/JSON, Adapter / ACL", "Доменная логика, разграничение доступа, интеграции с мастер-системами, ИИ-аудит, PDF, уведомления, ЭДО")
+        Container(sched, "Фоновый планировщик СОВ (Cron)", "Планировщик периодических задач", "Плановые и догоняющие прогоны формирования СОВ, автосогласование просроченных заявок, журнал прогонов")
+        ContainerDb(db, "Реляционная БД «СОВ»", "PostgreSQL", "Собственные транзакционные сущности: задания, заявки, соглашения, журнал запусков и внешние ссылки")
+    }
 
-    subgraph PROCESS["Внешние сервисы процесса"]
-        direction TB
-        AI["ИИ-контролёр<br/>n8n + LLM Gateway"]
-        MAIL["Почтовый шлюз<br/>SMTP"]
-        EDO["Оператор ЭДО"]
-    end
+    Enterprise_Boundary(b_master, "Корпоративные мастер-системы ритейла") {
+        System_Ext(pim, "PIM", "Каталог SKU и ставки НДС")
+        System_Ext(erp, "ERP", "Закупки, партии, остатки")
+        System_Ext(pos, "POS / DWH", "История продаж")
+        System_Ext(scm, "SCM", "Маршрутизация точек вывоза")
+        System_Ext(srm, "SRM", "Реквизиты юрлиц и контакты поставщиков")
+        System_Ext(hr, "HR / IDM", "Сотрудники и роли")
+    }
 
-    MTZ -->|"HTTPS"| WEB
-    HALL -->|"Magic Link / HTTPS"| WEB
-    STORE -->|"Magic Link / HTTPS"| WEB
-    COMM -->|"HTTPS"| WEB
-    SUP -->|"HTTPS"| WEB
+    Enterprise_Boundary(b_process, "Внешние сервисы процесса") {
+        System_Ext(ai, "ИИ-контролёр", "n8n + LLM Gateway")
+        System_Ext(mail, "Почтовый шлюз", "SMTP")
+        System_Ext(edo, "Оператор ЭДО", "Электронный документооборот")
+    }
 
-    WEB -->|"HTTPS, REST/JSON"| API
-    API -->|"SQL / TCP"| DB
-    SCHED -->|"SQL / TCP"| DB
-    SCHED -->|"внутренний вызов: выпуск СОВ, PDF, уведомления"| API
+    Rel(mtz, web, "Работает в личном кабинете", "HTTPS")
+    Rel(hall, web, "Вносит фактические остатки", "Magic Link / HTTPS")
+    Rel(store, web, "Принимает товар и завершает подсчёт", "Magic Link / HTTPS")
+    Rel(comm, web, "Смотрит дашборд", "HTTPS")
+    Rel(sup, web, "Согласует заявки, получает СОВ", "HTTPS")
 
-    PIM -->|"HTTPS/API: SKU, НДС"| API
-    ERP -->|"HTTPS/API: партии, остатки, цены"| API
-    POS -->|"HTTPS/API: продажи"| API
-    SCM -->|"HTTPS/API: маршруты"| API
-    SRM -->|"HTTPS/API: реквизиты, контакты"| API
-    HR -->|"HTTPS/API: профили, роли"| API
+    Rel(web, api, "Вызывает REST API", "HTTPS/JSON")
+    Rel(api, db, "Читает и записывает данные", "SQL/TCP")
+    Rel(sched, db, "Отбирает позиции и фиксирует выпуск", "SQL/TCP")
+    Rel(sched, api, "Вызывает доменные сервисы выпуска СОВ, PDF и уведомлений", "Внутренний вызов")
 
-    API -->|"HTTPS POST JSON: задание на аудит"| AI
-    AI -->|"HTTPS POST JSON: callback"| API
-    API -->|"SMTP / MIME"| MAIL
-    API -->|"PDF и метаданные СОВ"| EDO
-    EDO -.->|"статусы подписания"| API
+    Rel(pim, api, "Передаёт SKU и ставки НДС", "HTTPS/API")
+    Rel(erp, api, "Передаёт партии, остатки и цены", "HTTPS/API")
+    Rel(pos, api, "Передаёт продажи", "HTTPS/API")
+    Rel(scm, api, "Передаёт маршруты и точки вывоза", "HTTPS/API")
+    Rel(srm, api, "Передаёт реквизиты и контакты", "HTTPS/API")
+    Rel(hr, api, "Передаёт профили и роли", "HTTPS/API")
 
-    classDef person fill:#e8f1ff,stroke:#2f5f9e,color:#0b2545;
-    classDef container fill:#1f5fbf,stroke:#17458f,color:#ffffff;
-    classDef store fill:#0f766e,stroke:#115e59,color:#ffffff;
-    classDef master fill:#f3f4f6,stroke:#6b7280,color:#111827;
-    classDef service fill:#fff4e5,stroke:#c27c0e,color:#5a3a00;
-    class MTZ,HALL,STORE,COMM,SUP person;
-    class WEB,API,SCHED container;
-    class DB store;
-    class PIM,ERP,POS,SCM,SRM,HR master;
-    class AI,MAIL,EDO service;
+    Rel(api, ai, "Отправляет задание на аудит", "HTTPS POST JSON")
+    Rel(ai, api, "Возвращает результат аудита (callback)", "HTTPS POST JSON")
+    Rel(api, mail, "Отправляет Magic Link, уведомления и PDF", "SMTP/MIME")
+    Rel(api, edo, "Передаёт СОВ: PDF и метаданные", "Защищённый обмен")
+    Rel(edo, api, "Передаёт статусы подписания", "Защищённый обмен")
+
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="2")
 ```
 
 *Расшифровка контейнеров и связей — в таблицах 2.2 и 2.3.*
