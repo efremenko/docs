@@ -6,6 +6,17 @@ import { onBeforeUnmount, onMounted } from 'vue'
 
 let overlay: HTMLDivElement | null = null
 
+interface ActiveSvg {
+  svg: SVGElement
+  parent: Node
+  next: Node | null
+  style: string | null
+  width: string | null
+  height: string | null
+}
+
+let activeSvg: ActiveSvg | null = null
+
 function ensureOverlay(): HTMLDivElement {
   if (overlay) return overlay
 
@@ -29,14 +40,43 @@ function ensureOverlay(): HTMLDivElement {
   return overlay
 }
 
+function restoreSvg() {
+  if (!activeSvg) return
+  const { svg, parent, next, style, width, height } = activeSvg
+
+  if (style === null) svg.removeAttribute('style')
+  else svg.setAttribute('style', style)
+  if (width === null) svg.removeAttribute('width')
+  else svg.setAttribute('width', width)
+  if (height === null) svg.removeAttribute('height')
+  else svg.setAttribute('height', height)
+
+  // Возвращаем исходный SVG на прежнее место, чтобы не клонировать разметку
+  // Mermaid с дублирующимися id и не терять привязанные к ней стили и маркеры.
+  if (parent && svg.parentNode !== parent) {
+    parent.insertBefore(svg, next && next.parentNode === parent ? next : null)
+  }
+  activeSvg = null
+}
+
 function open(node: Node, isSvg: boolean) {
   const box = ensureOverlay()
   const stage = box.querySelector('.diagram-lightbox__stage') as HTMLDivElement
 
+  restoreSvg()
+
   if (isSvg) {
-    const svg = (node as SVGElement).cloneNode(true) as SVGElement
-    svg.removeAttribute('width')
-    svg.removeAttribute('height')
+    const svg = node as SVGElement
+    activeSvg = {
+      svg,
+      parent: svg.parentNode as Node,
+      next: svg.nextSibling,
+      style: svg.getAttribute('style'),
+      width: svg.getAttribute('width'),
+      height: svg.getAttribute('height')
+    }
+    svg.setAttribute('width', '100%')
+    svg.setAttribute('height', '100%')
     svg.style.width = '100%'
     svg.style.height = '100%'
     svg.style.maxWidth = '95vw'
@@ -52,13 +92,16 @@ function open(node: Node, isSvg: boolean) {
   }
 
   box.classList.add('is-open')
-  document.documentElement.classList.add('diagram-lightbox-open')
+  // Класс на body, а не на html: MutationObserver Mermaid-плагина следит за
+  // атрибутами documentElement и при их изменении перерисовывает все схемы.
+  document.body.classList.add('diagram-lightbox-open')
 }
 
 function close() {
   if (!overlay) return
+  restoreSvg()
   overlay.classList.remove('is-open')
-  document.documentElement.classList.remove('diagram-lightbox-open')
+  document.body.classList.remove('diagram-lightbox-open')
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -68,6 +111,7 @@ function onKeydown(event: KeyboardEvent) {
 function onClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
   if (!target) return
+  if (target.closest('.diagram-lightbox')) return
 
   // Mermaid-схема: клик по SVG внутри контейнера .mermaid.
   const svg = target.closest('.mermaid svg')
