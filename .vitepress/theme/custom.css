@@ -140,8 +140,7 @@
   cursor: zoom-in;
 }
 
-/* Растровая диаграмма контекста C4: прозрачный PNG с светлыми подписями
-   показываем на тёмной подложке, чтобы она читалась и в светлой, и в тёмной теме. */
+/* Растровая диаграмма контекста C4: прозрачный PNG размещаем на белой подложке. */
 .vp-doc img[src$="20261219_Context.png"] {
   display: block;
   box-sizing: border-box;
@@ -151,7 +150,7 @@
   padding: 12px;
   border: 1px solid var(--vp-c-divider);
   border-radius: 12px;
-  background: #0b1220;
+  background: #fff;
 }
 
 /* ------------------------- Lightbox (zoom диаграмм) ----------------------- */
@@ -186,7 +185,7 @@
   max-width: 95vw;
   max-height: 92vh;
   border-radius: 10px;
-  background: #0b1220;
+  background: #fff;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
 }
 
