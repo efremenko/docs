@@ -1,68 +1,149 @@
 # Модель данных (CDM / LDM)
 
-> Проектная модель данных системы «СОВ»: концептуальная модель домена (CDM),
-> логическая ER-модель (LDM) и спецификация атрибутов. Документ описывает целевую
-> схему хранения данных, передаваемую команде разработки.
+> Проектная модель данных сервиса «СОВ»: границы ограниченного контекста,
+> концептуальная модель домена (CDM), логическая ER-модель (LDM) и спецификация
+> атрибутов целевых транзакционных сущностей. Документ описывает целевую схему
+> хранения данных сервиса, передаваемую команде разработки. Архитектурный
+> контекст — в [Архитектурном обзоре (C4 Model)](/arch-c4), правила организации
+> вывоза — в [Каталоге бизнес-правил](/sa-business-rules), сквозные потоки — на
+> странице [Sequence Diagram](/arch-sequence).
+
+::: info Границы доменной модели и допущения демо-стенда
+В целевом промышленном ландшафте ритейла справочники и учётные регистры
+принадлежат внешним мастер-системам, и сервис «СОВ» не дублирует их в своей БД:
+
+| Мастер-система | Данные, которыми владеет система |
+|---|---|
+| **PIM** | Справочник SKU, наименования, единицы измерения и ставки НДС |
+| **ERP** | Партии поставок, закупочные цены и складские остатки |
+| **POS / DWH** | История продаж для расчёта неликвидности |
+| **SCM** | Связки «поставщик → магазин» и маршрутизация точек вывоза |
+| **SRM** | Реквизиты юридических лиц и контактные лица поставщиков |
+| **HR / IDM** | Профили, подразделения и роли сотрудников ритейла |
+
+Взаимодействие с внешним ИИ-контролёром (n8n + LLM Gateway), почтовым шлюзом и
+контуром ЭДО остаётся контрактным и также не порождает в БД «СОВ» таблиц этих
+систем. Итого целевой ландшафт включает девять внешних систем: шесть
+мастер-систем (PIM, ERP, POS / DWH, SCM, SRM, HR / IDM) и три внешних контура
+(ИИ-контролёр, почтовый шлюз, ЭДО).
+
+В интерактивном демо-стенде перечисленные справочники и регистры материализованы
+в единой локальной БД, чтобы прототип работал автономно и без интеграций. Это
+допущение стенда, а не целевая граница ответственности сервиса. Целевая модель
+«СОВ» ниже изолирует только собственный ограниченный контекст (**Bounded
+Context**) — задания на перемещение в буфер, заявки поставщику, соглашения о
+возврате и журнал прогонов, — а на мастер-объекты ссылается по внешним
+идентификаторам (External Reference IDs).
+:::
 
 ## 1. Концептуальная модель (CDM)
 
-### 1.1. Доменные сущности
+### 1.1. Доменные сущности ядра «СОВ»
 
 | Домен | Доменные сущности | Назначение |
 |---|---|---|
-| Логистическая сеть и справочники | Логистический объект, Тип логистического объекта, Место хранения, Поставщик, Категория товара, Товар, Артикул поставщика | Магазины, распределительные и сортировочные центры, зоны хранения внутри магазина, поставщики, товары и их артикулы/штрихкоды |
-| Поставки и партионный учёт | Поставка, Строка поставки, Партия товара, Остаток партии по месту хранения, Продажи и заказы | Приёмка товара, формирование партий, размещение по местам хранения и анализ спроса для выявления неликвида |
-| Уточнение и статусы | Пересчёт партии, Статус позиции возврата, История статусов | Фиксация фактического остатка сотрудником, текущее состояние позиции и аудит переходов |
-| Задание в буфер | Задание на перемещение в буфер, Строка задания, Распределение по поставщикам, Выделенные партии | План отбора неликвидных позиций в буферную зону, фактические данные склада, результат ИИ-аудита и Magic Link |
-| Заявка поставщику | Заявка на возврат, Строка заявки, Причина отказа | Согласование возврата с поставщиком: запрошенное и одобренное количество, решение и причина отказа |
-| Соглашение о возврате | Соглашение о возврате (СОВ), Прогон планировщика | Консолидированное соглашение по паре «поставщик × точка отгрузки», финансовый расчёт, PDF и журнал плановых выпусков |
+| Задание в буфер | Задание на перемещение в буфер, Позиция задания | План отбора неликвидных позиций в буферную зону, канал доставки (Magic Link или документ по почте), фактические данные склада и результат ИИ-аудита |
+| Заявка на возврат | Заявка на возврат поставщику, Позиция заявки на возврат | Согласование возврата с поставщиком: запрошенное, верифицированное ИИ и одобренное количество, причина расхождения, признак ручной проверки |
+| Соглашение о возврате | Соглашение о возврате (СОВ), Прогон формирования соглашений | Консолидированное соглашение по паре «поставщик × точка отгрузки», суммы и НДС, печатная форма, статус отправки в ЭДО и журнал плановых и догоняющих прогонов |
 
-### 1.2. Бизнес-связи и кардинальности
+### 1.2. Внешние контекстные ссылки (External References)
+
+Мастер-объекты не являются таблицами БД «СОВ». В собственном контексте хранятся
+только их внешние идентификаторы (часть — в виде снимка на момент документа):
+
+| Внешний мастер-объект | Мастер-система-владелец | Как представлен в контексте «СОВ» | Что не хранится в БД «СОВ» |
+|---|---|---|---|
+| **Товар (SKU)** | PIM | `sku_id` в позициях задания и заявки; наименование и единица измерения подтягиваются по контракту, ставка НДС фиксируется снимком в соглашении | Карточка товара, категории, артикулы и штрихкоды поставщика |
+| **Поставщик** | SRM | `supplier_id` в позиции задания, заявке и соглашении | Реквизиты юрлица, ИНН, договорные условия возврата |
+| **Контакт поставщика** | SRM | `supplier_contact_id` в заявке на возврат | ФИО, телефон, e-mail согласующего лица |
+| **Локация / Магазин / Точка отгрузки** | SCM / ERP | `source_store_id` (магазин-источник) и `pickup_location_id` (точка вывоза) в задании и заявке; `pickup_location_id` в соглашении | Справочник объектов сети, адреса, зоны хранения |
+| **Сотрудник ритейла** | HR / IDM | `created_by_employee_id` в задании и `assigned_mtz_id` в заявке | Профили, должности, роли и права доступа |
+
+::: tip Демо-стенд
+В демонстрационной версии перечисленные объекты лежат в единой локальной БД
+рядом с транзакционными таблицами «СОВ» — для автономного запуска прототипа.
+В целевой промышленной архитектуре эти таблицы не входят в контур ответственной
+БД сервиса и заменяются внешними ссылками.
+:::
+
+### 1.3. Концептуальная схема (CDM)
+
+```mermaid
+flowchart LR
+    subgraph EXT["Внешние мастер-системы — вне БД «СОВ»"]
+        direction TB
+        PIM["PIM<br/>товар (SKU), ставка НДС"]
+        SRM["SRM<br/>поставщик, контакт поставщика"]
+        SCM["SCM / ERP<br/>магазин, точка отгрузки"]
+        HR["HR / IDM<br/>сотрудник ритейла"]
+    end
+
+    subgraph SOV["Bounded Context «СОВ» — собственная БД сервиса"]
+        direction TB
+        BT["Задание на перемещение в буфер"]
+        BTI["Позиция задания"]
+        SRR["Заявка на возврат поставщику"]
+        SRRI["Позиция заявки на возврат"]
+        RA["Соглашение о возврате (СОВ)"]
+        RUN["Прогон формирования соглашений"]
+        BT -->|"1 : N"| BTI
+        BT -->|"1 : N"| SRR
+        SRR -->|"1 : N"| SRRI
+        RUN -->|"1 : N"| RA
+        RA -->|"1 : N"| SRRI
+    end
+
+    PIM -.->|"sku_id"| BTI
+    PIM -.->|"sku_id"| SRRI
+    SRM -.->|"supplier_id"| BTI
+    SRM -.->|"supplier_id"| SRR
+    SRM -.->|"supplier_contact_id"| SRR
+    SRM -.->|"supplier_id"| RA
+    SCM -.->|"source_store_id"| BT
+    SCM -.->|"source_store_id, pickup_location_id"| SRR
+    SCM -.->|"pickup_location_id"| RA
+    HR -.->|"created_by_employee_id"| BT
+    HR -.->|"assigned_mtz_id"| SRR
+```
+
+### 1.4. Бизнес-связи и кардинальности
 
 | Связь | Кардинальность | Доменное правило |
 |---|---|---|
-| Поставщик → Поставка | 1 : N | Один поставщик может иметь множество поставок |
-| Поставка → Строка поставки | 1 : N | Поставка содержит одну или несколько строк товара |
-| Строка поставки → Партия товара | 1 : 1 | Каждая принятая строка поставки образует ровно одну партию |
-| Логистический объект → Место хранения | 1 : N | Магазин содержит зоны хранения: зал, демостенд, склад, буфер, уценку |
-| Партия → Остаток по месту хранения | 1 : N | Партия может быть размещена в нескольких местах хранения |
-| Партия → Пересчёт / Статус | 1 : 1 | У партии один актуальный пересчёт и один текущий статус |
-| Партия → История статусов | 1 : N | Каждый переход статуса фиксируется отдельной записью |
-| Магазин-источник → Задание в буфер | 1 : N | Сотрудник магазина формирует задания на перемещение неликвида |
-| Задание → Строка задания | 1 : N | Задание состоит из строк «товар + место хранения» |
-| Строка задания ↔ Партия | M : N | В одной строке могут быть объединены партии разных поставщиков; одна партия может входить в строку задания |
-| Строка задания → Распределение по поставщикам | 1 : N | Строка задания детализируется по поставщикам и поставкам |
-| Магазин-инициатор → Заявка на возврат | 1 : N | Заявка формируется магазином, инициировавшим возврат |
-| Точка отгрузки → Заявка / Соглашение | 1 : N | Заявка и соглашение привязываются к точке, куда поставщик приезжает за товаром |
-| Поставщик → Заявка / Соглашение | 1 : N | Заявка и соглашение принадлежат одному поставщику |
-| Заявка → Строка заявки | 1 : N | Заявка содержит позиции с запрошенным и согласованным количеством |
-| Строка заявки → Партия | N : 1 | Строка заявки ссылается на партию, по которой принято решение |
-| Строка заявки → Соглашение | N : 1 | Строка заявки включается не более чем в одно соглашение о возврате |
-| Прогон планировщика → Соглашение | 1 : N | Один прогон может выпустить несколько соглашений |
+| Задание на перемещение в буфер → Позиция задания | 1 : N | Задание состоит из позиций «SKU поставщика», отбираемых в буферную зону |
+| Задание на перемещение в буфер → Заявка на возврат поставщику | 1 : N | Задание служит планом к отбору, по которому формируются заявки поставщикам |
+| Заявка на возврат поставщику → Позиция заявки на возврат | 1 : N | Заявка содержит позиции с запрошенным, фактическим, верифицированным и одобренным количеством |
+| Прогон формирования соглашений → Соглашение о возврате | 1 : N | Один плановый или догоняющий прогон планировщика может выпустить несколько соглашений — по одному на группу «поставщик × точка отгрузки» |
+| Соглашение о возврате → Позиция заявки на возврат | 1 : N (0..1) | Позиция заявки включается не более чем в одно соглашение о возврате |
 
-### 1.3. Жизненный цикл позиции возврата
+### 1.5. Жизненный цикл позиции возврата
 
-1. **Приёмка и размещение.** Поставка от поставщика разбивается на строки, каждая
-   строка образует партию. Партия размещается по местам хранения магазина.
-2. **Выявление неликвида.** На дашборде отображаются партии с остатком, которые
-   долго не продавались и имеют высокую стоимость стока. Сотрудник МТЗ выбирает
-   партии и формирует задание на перемещение в буферную зону.
-3. **Фактический подсчёт склада.** Логист склада открывает задание по одноразовой
-   Magic Link-ссылке и вносит фактические количества: Б-02 (буфер возврата) и
-   У-01 (уценка), а также комментарий при расхождении или уценке.
+1. **Формирование задания.** Сотрудник МТЗ (HR / IDM) отбирает неликвидные
+   позиции по данным о продажах (POS / DWH) и остаткам (ERP) и формирует задание
+   на перемещение в буферную зону. Позиции задания ссылаются на товар (PIM) и
+   поставщика (SRM).
+2. **Доставка задания складу.** Задание выдаётся по одноразовой Magic Link-ссылке
+   (`magic_link`) либо печатной формой документа по электронной почте
+   (`email_document`). Криптографический токен действует ограниченное время,
+   TTL — 72 часа.
+3. **Фактический подсчёт склада.** Исполнитель склада вносит фактическое
+   количество приёмки в буфер (Б-02) и комментарий при расхождении или
+   повреждении упаковки.
 4. **ИИ-аудит расхождений.** Внешний ИИ-контролёр анализирует план, факт и
-   комментарии, возвращает рекомендации по подтверждённому количеству и причинам
-   расхождений. Доменное ядро валидирует результат и фиксирует подтверждённые
-   значения и статусы партий.
+   комментарий склада и возвращает рекомендованное количество (`verified_qty`),
+   причину расхождения (`reason_code`) и признак ручной проверки
+   (`requires_manual_review`). Доменное ядро валидирует результат и фиксирует
+   подтверждённые значения.
 5. **Заявка поставщику.** Сотрудник МТЗ формирует заявку на возврат. Поставщик
    согласовывает или отклоняет позиции и может скорректировать количество.
-   Позиции с одобрением не ниже порога согласования (70 % запрошенного объёма)
-   допускаются к включению в СОВ; при меньшей доле решение принимает сотрудник
+   Позиции с одобрением не ниже порога (70 % запрошенного объёма) допускаются к
+   включению в СОВ напрямую; при меньшей доле решение принимает сотрудник
    (подтвердить включение или вернуть товар в продажу).
-6. **Выпуск СОВ.** Фоновый планировщик консолидирует подтверждённые позиции по
-   паре «поставщик × точка отгрузки», рассчитывает суммы и НДС, формирует PDF и
-   фиксирует соглашение. Включённые позиции получают терминальный статус
-   «Обработка завершена».
+6. **Выпуск СОВ.** Фоновый планировщик отбирает согласованные позиции, ещё не
+   включённые в соглашения, консолидирует их по паре «поставщик × точка
+   отгрузки», рассчитывает суммы и НДС, фиксирует соглашение и передаёт печатную
+   форму в ЭДО. Позиции, включённые в соглашение, получают ссылку `agreement_id`
+   и не могут быть включены повторно.
 
 ## 2. Логическая модель (LDM)
 
@@ -70,238 +151,124 @@
 
 | Домен LDM | Логические сущности | Назначение |
 |---|---|---|
-| Справочники и логистика | `facility_type`, `facility`, `storage_location`, `supplier`, `product_category`, `product`, `supplier_product` | Классификация объектов сети, мест хранения, поставщиков, товаров и артикулов |
-| Поставки и партии | `supply`, `supply_item`, `stock_batch`, `stock_location_balance`, `batch_count`, `batch_status`, `batch_status_history` | Приёмка, партионный учёт, размещение остатков, пересчёт и статусы |
-| Задание в буфер | `buffer_task`, `buffer_task_item`, `buffer_task_item_batch`, `buffer_task_item_supplier` | Задание, строки, выделенные партии, распределение по поставщикам, факт склада и ИИ-аудит |
-| Заявки и соглашения | `return_reject_reason`, `return_request`, `return_request_item`, `return_agreement`, `agreement_run` | Заявки поставщикам, причины отказа, соглашения о возврате и прогоны планировщика |
+| Задание в буфер | `buffer_tasks`, `buffer_task_items` | Задание, канал доставки и Magic Link, снимок плана, факт склада и результат ИИ-аудита |
+| Заявки поставщику | `supplier_return_requests`, `supplier_return_request_items` | Согласование возврата: запрошенное, фактическое, верифицированное и одобренное количество, причина расхождения, признак ручной проверки |
+| Соглашения и прогоны | `return_agreements`, `agreement_runs` | Консолидированные СОВ, финансовые итоги, печатная форма, статус ЭДО и журнал прогонов планировщика |
 
 ### 2.2. ER-диаграмма
 
 ```mermaid
 erDiagram
-    FACILITY_TYPE ||--o{ FACILITY : "определяет тип"
-    FACILITY ||--o{ FACILITY : "родительский объект"
-    FACILITY ||--o{ STORAGE_LOCATION : "имеет места хранения"
-    FACILITY ||--o{ STOCK_BATCH : "магазин-источник"
-    FACILITY ||--o{ BUFFER_TASK : "магазин-источник задания"
-    FACILITY ||--o{ RETURN_REQUEST : "магазин-инициатор"
-    FACILITY ||--o{ RETURN_AGREEMENT : "точка отгрузки"
+    BUFFER_TASKS ||--o{ BUFFER_TASK_ITEMS : "содержит позиции"
+    BUFFER_TASKS ||--o{ SUPPLIER_RETURN_REQUESTS : "план к отбору"
+    SUPPLIER_RETURN_REQUESTS ||--o{ SUPPLIER_RETURN_REQUEST_ITEMS : "содержит позиции"
+    AGREEMENT_RUNS ||--o{ RETURN_AGREEMENTS : "выпускает соглашения"
+    RETURN_AGREEMENTS ||--o{ SUPPLIER_RETURN_REQUEST_ITEMS : "включает позиции"
 
-    SUPPLIER ||--o{ SUPPLY : "поставляет"
-    SUPPLIER ||--o{ SUPPLIER_PRODUCT : "имеет артикулы"
-    SUPPLIER ||--o{ RETURN_REQUEST : "получает заявки"
-    SUPPLIER ||--o{ RETURN_AGREEMENT : "заключает соглашения"
-    SUPPLIER ||--o{ BUFFER_TASK_ITEM_SUPPLIER : "участвует в задании"
-
-    PRODUCT_CATEGORY ||--o{ PRODUCT : "классифицирует"
-    PRODUCT ||--o{ SUPPLIER_PRODUCT : "имеет артикулы поставщиков"
-    PRODUCT ||--o{ SUPPLY_ITEM : "поставляется"
-    PRODUCT ||--o{ STOCK_BATCH : "учитывается в партии"
-    PRODUCT ||--o{ RETURN_REQUEST_ITEM : "указывается в заявке"
-
-    SUPPLY ||--o{ SUPPLY_ITEM : "содержит строки"
-    SUPPLY_ITEM ||--|| STOCK_BATCH : "образует партию"
-
-    STORAGE_LOCATION ||--o{ STOCK_LOCATION_BALANCE : "хранит остаток"
-    STOCK_BATCH ||--o{ STOCK_LOCATION_BALANCE : "размещена в местах"
-    STOCK_BATCH ||--o| BATCH_COUNT : "имеет пересчёт"
-    STOCK_BATCH ||--o| BATCH_STATUS : "имеет текущий статус"
-    STOCK_BATCH ||--o{ BATCH_STATUS_HISTORY : "имеет историю статусов"
-    STOCK_BATCH ||--o{ BUFFER_TASK_ITEM_BATCH : "включается в строки задания"
-    STOCK_BATCH ||--o{ RETURN_REQUEST_ITEM : "указывается в строке заявки"
-
-    BUFFER_TASK ||--o{ BUFFER_TASK_ITEM : "содержит строки"
-    BUFFER_TASK ||--o{ RETURN_REQUEST : "служит планом к отбору"
-    BUFFER_TASK_ITEM ||--o{ BUFFER_TASK_ITEM_BATCH : "распределяет партии"
-    BUFFER_TASK_ITEM ||--o{ BUFFER_TASK_ITEM_SUPPLIER : "распределяет по поставщикам"
-
-    RETURN_REJECT_REASON ||--o{ RETURN_REQUEST_ITEM : "объясняет отказ"
-    RETURN_REQUEST ||--o{ RETURN_REQUEST_ITEM : "содержит строки"
-    AGREEMENT_RUN ||--o{ RETURN_AGREEMENT : "включает выпущенные соглашения"
-    RETURN_AGREEMENT ||--o{ RETURN_REQUEST_ITEM : "включает позиции"
-
-    FACILITY_TYPE {
-        text code PK
-        text name
-    }
-    FACILITY {
+    BUFFER_TASKS {
         bigint id PK
-        text code
-        text name
-        text facility_type_code FK
-        bigint parent_id FK
+        text number UK "NOT NULL"
+        bigint source_store_id FK "внешний ключ: SCM / ERP, INDEX"
+        text delivery_channel "magic_link | email_document, NOT NULL"
+        text magic_token UK "NULL для email_document"
+        timestamptz expires_at "TTL 72h, NOT NULL, INDEX"
+        text task_status "pending | completed | expired, NOT NULL, INDEX"
+        bigint created_by_employee_id FK "внешний ключ: HR / IDM, NOT NULL, INDEX"
+        timestamptz created_at "NOT NULL"
+        timestamptz submitted_at
+        timestamptz completed_at
+        timestamptz audit_at "маркер идемпотентности callback"
     }
-    STORAGE_LOCATION {
+    BUFFER_TASK_ITEMS {
         bigint id PK
-        bigint facility_id FK
-        text code
-        text zone_type
+        bigint buffer_task_id FK "INDEX, NOT NULL"
+        integer line_no "UNIQUE buffer_task_id + line_no, NOT NULL"
+        bigint sku_id FK "внешний ключ: PIM, NOT NULL, INDEX"
+        bigint supplier_id FK "внешний ключ: SRM, NOT NULL, INDEX"
+        text location_code "снимок кода буферной зоны"
+        integer planned_qty "NOT NULL"
+        integer warehouse_actual_qty "факт приёмки в буфер"
+        integer verified_qty "подтверждено ИИ-агентом"
+        varchar reason_code "причина расхождения"
+        boolean requires_manual_review "NOT NULL"
+        text warehouse_comment
+        text ai_note
     }
-    SUPPLIER {
+    SUPPLIER_RETURN_REQUESTS {
         bigint id PK
-        text name
-        text inn
-        text return_method
+        text number UK "NOT NULL"
+        bigint supplier_id FK "внешний ключ: SRM, NOT NULL, INDEX"
+        bigint source_store_id FK "внешний ключ: SCM / ERP, NOT NULL, INDEX"
+        bigint pickup_location_id FK "внешний ключ: SCM / ERP, NOT NULL, INDEX"
+        text pickup_method "store | rc | sc, NOT NULL"
+        bigint assigned_mtz_id FK "внешний ключ: HR / IDM, NOT NULL, INDEX"
+        bigint supplier_contact_id FK "внешний ключ: SRM"
+        bigint buffer_task_id FK "INDEX"
+        text status "NOT NULL, INDEX"
+        timestamptz auto_approve_at
+        timestamptz created_at "NOT NULL"
+        timestamptz decided_at
+        text decided_by_name
     }
-    PRODUCT_CATEGORY {
+    SUPPLIER_RETURN_REQUEST_ITEMS {
         bigint id PK
-        text name
+        bigint request_id FK "INDEX, NOT NULL"
+        integer line_no "UNIQUE request_id + line_no, NOT NULL"
+        bigint sku_id FK "внешний ключ: PIM, NOT NULL, INDEX"
+        integer requested_qty "NOT NULL"
+        integer warehouse_actual_qty "факт склада"
+        integer verified_qty "верифицировано ИИ-агентом"
+        varchar reason_code "причина расхождения"
+        boolean requires_manual_review "NOT NULL"
+        integer approved_qty "согласовано поставщиком"
+        text decision "approved | rejected"
+        text supplier_comment
+        text employee_decision "confirm_sov | return_to_sale"
+        bigint agreement_id FK "INDEX, NULL до включения в СОВ"
     }
-    PRODUCT {
+    RETURN_AGREEMENTS {
         bigint id PK
-        text sku
-        text name
-        text unit
-        bigint category_id FK
+        text number UK "NOT NULL"
+        date agreement_date "NOT NULL, INDEX"
+        bigint supplier_id FK "внешний ключ: SRM, NOT NULL, INDEX"
+        bigint pickup_location_id FK "внешний ключ: SCM / ERP, NOT NULL, INDEX"
+        text pickup_method "store | rc | sc, NOT NULL"
+        integer total_sku "NOT NULL"
+        integer total_qty "NOT NULL"
+        numeric total_net "NOT NULL"
+        numeric vat_rate "NOT NULL"
+        numeric total_vat "NOT NULL"
+        numeric total_gross "NOT NULL"
+        text amount_in_words "NOT NULL"
+        text edo_status "статус отправки в ЭДО, NOT NULL, INDEX"
+        text pdf_file_path "ссылка на PDF в хранилище"
+        bigint run_id FK "INDEX, NOT NULL"
+        timestamptz created_at "NOT NULL"
     }
-    SUPPLIER_PRODUCT {
-        bigint supplier_id PK
-        bigint product_id PK
-        text supplier_article
-        text barcode
-    }
-    SUPPLY {
+    AGREEMENT_RUNS {
         bigint id PK
-        bigint supplier_id FK
-        text number
-        timestamptz received_at
-    }
-    SUPPLY_ITEM {
-        bigint id PK
-        bigint supply_id FK
-        bigint product_id FK
-        integer qty_received
-        numeric unit_cost
-    }
-    STOCK_BATCH {
-        bigint id PK
-        bigint supply_item_id FK
-        bigint source_store_id FK
-        bigint product_id FK
-        integer qty_received
-        integer qty_sold
-        integer qty_reserved
-        integer qty_available
-        numeric unit_cost
-    }
-    STOCK_LOCATION_BALANCE {
-        bigint storage_location_id PK
-        bigint batch_id PK
-        integer qty
-    }
-    BATCH_COUNT {
-        bigint batch_id PK
-        integer qty_counted
-        integer qty_buffer
-        integer qty_markdown
-    }
-    BATCH_STATUS {
-        bigint batch_id PK
-        text status
-        text reason_code
-    }
-    BATCH_STATUS_HISTORY {
-        bigint id PK
-        bigint batch_id FK
-        text from_status
-        text to_status
-        text reason_code
-    }
-    BUFFER_TASK {
-        bigint id PK
-        text number
-        bigint source_store_id FK
-        text magic_token
-        text task_status
-        timestamptz expires_at
-        timestamptz audit_at
-    }
-    BUFFER_TASK_ITEM {
-        bigint id PK
-        bigint buffer_task_id FK
-        bigint storage_location_id FK
-        text location_code
-        integer plan_qty
-        integer fact_buffer_qty
-        integer fact_markdown_qty
-        integer warehouse_actual_qty
-        integer verified_qty
-    }
-    BUFFER_TASK_ITEM_BATCH {
-        bigint buffer_task_item_id PK
-        bigint batch_id PK
-        integer planned_qty
-    }
-    BUFFER_TASK_ITEM_SUPPLIER {
-        bigint id PK
-        bigint buffer_task_item_id FK
-        bigint supplier_id FK
-        integer plan_qty
-        integer fact_buffer_qty
-        integer fact_markdown_qty
-        integer warehouse_actual_qty
-        integer verified_qty
-    }
-    RETURN_REQUEST {
-        bigint id PK
-        text number
-        bigint supplier_id FK
-        bigint source_store_id FK
-        bigint pickup_location_id FK
-        text pickup_method
-        bigint buffer_task_id FK
-        text status
-    }
-    RETURN_REQUEST_ITEM {
-        bigint id PK
-        bigint request_id FK
-        bigint batch_id FK
-        bigint product_id FK
-        integer qty
-        integer qty_approved
-        text decision
-        bigint agreement_id FK
-    }
-    RETURN_REJECT_REASON {
-        text code PK
-        text name
-        boolean requires_comment
-    }
-    RETURN_AGREEMENT {
-        bigint id PK
-        text number
-        date agreement_date
-        bigint supplier_id FK
-        bigint pickup_location_id FK
-        text pickup_method
-        numeric total_net
-        numeric vat_rate
-        numeric total_vat
-        numeric total_gross
-        text file_path
-        bigint run_id FK
-    }
-    AGREEMENT_RUN {
-        bigint id PK
-        timestamptz started_at
+        text run_type "scheduled | catch_up, NOT NULL"
+        timestamptz started_at "NOT NULL, INDEX"
         timestamptz finished_at
-        text status
-        integer created_count
+        text status "running | success | failed, NOT NULL, INDEX"
+        integer groups_count "NOT NULL"
+        integer created_count "NOT NULL"
+        integer failed_count "NOT NULL"
+        jsonb summary "NOT NULL"
     }
 ```
 
-### 2.3. Разделение ролей логистического объекта
+### 2.3. Разделение ролей локаций: магазин-источник и точка отгрузки
 
-Магазин-источник и точка отгрузки — разные роли одного логистического объекта
-`facility`, поэтому в целевой модели используются отдельные внешние ключи.
+Магазин-источник и точка отгрузки — разные роли внешних объектов сети, поэтому в
+транзакционных таблицах «СОВ» используются отдельные внешние ключи-ссылки.
 
 | Атрибут | Где используется | Доменный смысл |
 |---|---|---|
-| `source_store_id` | `stock_batch`, `buffer_task`, `return_request` | Магазин-источник: где физически находится товар и кто инициирует возврат или задание |
-| `pickup_location_id` | `return_request`, `return_agreement` | Точка отгрузки: магазин, РЦ или СЦ, куда поставщик приезжает за товаром; ключ консолидации СОВ вместе с поставщиком |
-| `pickup_method` | `return_request`, `return_agreement` | Тип точки отгрузки: `store` (магазин), `rc` (распределительный центр), `sc` (сортировочный центр) |
-| `storage_location_id` | `buffer_task_item`, `stock_location_balance` | Нормализованная ссылка на место хранения внутри магазина |
-| `location_code` | `buffer_task_item` | Снимок кода места хранения на момент формирования задания для печатных форм и истории |
+| `source_store_id` | `buffer_tasks`, `supplier_return_requests` | Магазин-источник: где физически находится товар и буферная зона и кто инициирует задание или заявку. Внешняя ссылка на SCM / ERP |
+| `pickup_location_id` | `supplier_return_requests`, `return_agreements` | Точка отгрузки: магазин, РЦ или СЦ, куда поставщик приезжает за товаром; ключ консолидации СОВ вместе с поставщиком. Внешняя ссылка на SCM / ERP |
+| `pickup_method` | `supplier_return_requests`, `return_agreements` | Тип точки отгрузки: `store` (магазин), `rc` (распределительный центр), `sc` (сортировочный центр) |
+| `location_code` | `buffer_task_items` | Снимок кода места хранения (буферной зоны) на момент формирования задания для печатных форм и истории |
 
 ::: tip Почему это важно
 Консолидация вывоза в СОВ выполняется по паре **«поставщик × точка отгрузки»**, а
@@ -310,308 +277,164 @@ erDiagram
 атрибуте.
 :::
 
-### 2.4. Фактические количества и результаты ИИ-аудита
+### 2.4. Ключевые атрибуты: факт склада, ИИ-верификация и решение поставщика
 
 | Атрибут | Где используется | Доменный смысл |
 |---|---|---|
-| `warehouse_actual_qty` | `buffer_task_item`, `buffer_task_item_supplier` | Итоговое фактическое количество по данным склада: сумма Б-02 и У-01; используется для сверки с планом и контроля полноты ввода |
-| `fact_buffer_qty` | `buffer_task_item`, `buffer_task_item_supplier` | Фактически перемещено в буфер возврата (Б-02); участвует в возврате поставщику |
-| `fact_markdown_qty` | `buffer_task_item`, `buffer_task_item_supplier` | Фактически перемещено в зону уценки (У-01); в возврат поставщику не входит |
-| `verified_qty` | `buffer_task_item`, `buffer_task_item_supplier` | Количество, подтверждённое после ИИ-аудита; не превышает факт Б-02 и распределяется по поставщикам в пределах плана |
-| `discrepancy_reason`, `ai_note`, `decoded_comment` | `buffer_task_item` | Причина расхождения, пояснение ИИ и расшифровка комментария склада |
-| `requires_manual_check` | `buffer_task`, `buffer_task_item` | Признак необходимости ручного решения сотрудника по расхождению или сомнительному результату ИИ |
-| `qty_counted`, `qty_buffer`, `qty_markdown` | `batch_count` | Уточнённый остаток партии после пересчёта сотрудником: всего, в буфере и в уценке |
-| `qty`, `qty_approved` | `return_request_item` | Запрошенное к возврату и согласованное поставщиком количество |
+| `planned_qty` | `buffer_task_items` | Плановое количество к отбору в буфер, больше нуля |
+| `requested_qty` | `supplier_return_request_items` | Запрошенное к возврату количество, больше нуля |
+| `warehouse_actual_qty` | `buffer_task_items`, `supplier_return_request_items` | Фактическое количество приёмки в буфер по данным склада (факт Б-02); база для сверки с планом и контроля полноты ввода |
+| `verified_qty` | `buffer_task_items`, `supplier_return_request_items` | Количество, подтверждённое ИИ-агентом после сверки плана, факта и комментария склада; не превышает факт приёмки в буфер |
+| `reason_code` | `buffer_task_items`, `supplier_return_request_items` | Причина расхождения, классифицированная ИИ-агентом: `none`, `shortage`, `damaged_packaging`, `defect`, `typo_suspected`, `other` |
+| `requires_manual_review` | `buffer_task_items`, `supplier_return_request_items` | Признак необходимости ручного решения сотрудника МТЗ по позиции |
+| `warehouse_comment` | `buffer_task_items` | Комментарий склада к приёмке, расхождению или повреждению упаковки |
+| `approved_qty` | `supplier_return_request_items` | Количество, согласованное поставщиком: `0 ≤ approved_qty ≤ requested_qty` |
+| `employee_decision` | `supplier_return_request_items` | Решение сотрудника МТЗ при одобрении ниже порога: `confirm_sov` или `return_to_sale` |
+| `agreement_id` | `supplier_return_request_items` | Соглашение о возврате, в которое включена позиция; одна позиция — не более одного соглашения |
+
+### 2.5. Маппинг внешних референсных ключей (External Reference IDs)
+
+| Поле в таблицах «СОВ» | Таблицы «СОВ» | Мастер-система-источник | Смысл внешнего идентификатора |
+|---|---|---|---|
+| `sku_id` | `buffer_task_items`, `supplier_return_request_items` | **PIM** | Идентификатор товара (SKU); наименование и ставка НДС — из PIM |
+| `supplier_id` | `buffer_task_items`, `supplier_return_requests`, `return_agreements` | **SRM** | Идентификатор поставщика (юридического лица) |
+| `supplier_contact_id` | `supplier_return_requests` | **SRM** | Контактное лицо поставщика, согласующее заявку |
+| `source_store_id` | `buffer_tasks`, `supplier_return_requests` | **SCM / ERP** | Магазин-источник, где находится товар и буферная зона |
+| `pickup_location_id` | `supplier_return_requests`, `return_agreements` | **SCM / ERP** | Точка отгрузки (магазин, РЦ или СЦ) по маршрутизации SCM |
+| `created_by_employee_id` | `buffer_tasks` | **HR / IDM** | Инициатор задания на перемещение в буфер |
+| `assigned_mtz_id` | `supplier_return_requests` | **HR / IDM** | Ответственный сотрудник МТЗ по заявке |
+
+::: warning Внешние ключи без локальной ссылочной целостности
+Поля из таблицы выше хранят только внешние идентификаторы и не имеют локальных
+FK-ограничений в БД «СОВ». Существование объекта и его актуальность гарантируются
+контрактами мастер-систем и проверяются на входе; реквизиты и справочные признаки
+не копируются в БД сервиса, кроме снимков, зафиксированных в документе (например,
+ставка НДС и сумма прописью в соглашении). Данные POS / DWH и ERP об истории
+продаж, партиях и складских остатках используются для выявления неликвидов и
+расчёта плана, но не хранятся в собственном контексте «СОВ».
+:::
 
 ## 3. Спецификация логических сущностей
 
-### 3.1. Справочники и логистика
+### 3.1. Задание в буфер
 
-#### `facility_type`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `code` | `text` | <Badge type="pk" /> <Badge type="nn" /> | нет | Код типа объекта: `RC`, `SC`, `DS`, `STORE` |
-| `name` | `text` | <Badge type="nn" /> | нет | Наименование типа логистического объекта |
-
-#### `facility`
+#### `buffer_tasks`
 
 | Поле | Тип | Ключ и ограничения | Nullable | Описание |
 |---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор логистического объекта |
-| `code` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Уникальный код объекта сети |
-| `name` | `text` | <Badge type="nn" /> | нет | Наименование объекта |
-| `facility_type_code` | `text` | <Badge type="fk" /> → `facility_type.code` <Badge type="nn" /> | нет | Тип объекта: РЦ, СЦ, ДС или магазин |
-| `city` | `text` | <Badge type="nn" /> | нет | Город |
-| `region` | `text` | <Badge type="nn" /> | нет | Регион |
-| `address` | `text` | <Badge type="nn" /> | нет | Адрес |
-| `parent_id` | `bigint` | <Badge type="fk" /> → `facility.id` | да | Родительский объект — источник пополнения (СЦ или РЦ) |
-
-#### `storage_location`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор места хранения |
-| `facility_id` | `bigint` | <Badge type="fk" /> → `facility.id` <Badge type="nn" /> | нет | Логистический объект, которому принадлежит место хранения |
-| `code` | `text` | <Badge type="uq" /> (в паре с `facility_id`) <Badge type="nn" /> | нет | Код зоны: `А-1`…`А-3`, `№ 1`…`№ 2`, `А-01-01`…`А-01-05`, `Б-02`, `У-01` |
-| `zone_type` | `text` | <Badge type="nn" /> | нет | Тип зоны: `sales_floor`, `demo`, `warehouse`, `buffer`, `markdown` |
-
-#### `supplier`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор поставщика |
-| `name` | `text` | <Badge type="nn" /> | нет | Наименование поставщика |
-| `inn` | `varchar(12)` | <Badge type="uq" /> <Badge type="nn" /> | нет | ИНН поставщика |
-| `return_method` | `text` | <Badge type="nn" /> | нет | Способ возврата по договору: `store`, `rc`, `sc` |
-| `contact_person` | `text` | — | да | Контактное лицо |
-| `phone` | `text` | — | да | Телефон |
-| `email` | `text` | — | да | Электронная почта для уведомлений и ЭДО |
-
-#### `product_category`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор категории |
-| `name` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Наименование категории товара |
-
-#### `product`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор товара |
-| `sku` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Внутренний технический SKU товара |
-| `name` | `text` | <Badge type="nn" /> | нет | Наименование товара |
-| `unit` | `text` | <Badge type="nn" /> | нет | Единица измерения |
-| `category_id` | `bigint` | <Badge type="fk" /> → `product_category.id` <Badge type="nn" /> | нет | Категория товара |
-
-#### `supplier_product`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `supplier_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `supplier.id` | нет | Поставщик |
-| `product_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `product.id` | нет | Товар |
-| `supplier_article` | `text` | <Badge type="uq" /> (внутри поставщика) <Badge type="nn" /> | нет | Артикул поставщика — отображаемый SKU для заявок и документов |
-| `barcode` | `text` | <Badge type="uq" /> (внутри поставщика при заполнении) | да | Штрихкод EAN-13 поставщика |
-
-### 3.2. Поставки, партии и статусы
-
-#### `supply`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор поставки |
-| `supplier_id` | `bigint` | <Badge type="fk" /> → `supplier.id` <Badge type="nn" /> | нет | Поставщик |
-| `number` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Номер поставки |
-| `invoice_number` | `text` | — | да | Номер счёта-фактуры или накладной поставщика |
-| `received_at` | `timestamptz` | <Badge type="nn" /> | нет | Дата и время приёмки поставки |
-
-#### `supply_item`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор строки поставки |
-| `supply_id` | `bigint` | <Badge type="fk" /> → `supply.id` <Badge type="nn" /> | нет | Поставка |
-| `product_id` | `bigint` | <Badge type="fk" /> → `product.id` <Badge type="nn" /> | нет | Товар |
-| `qty_received` | `integer` | <Badge type="nn" /> | нет | Принятое количество, больше нуля |
-| `unit_cost` | `numeric(12,2)` | <Badge type="nn" /> | нет | Закупочная цена единицы товара |
-
-#### `stock_batch`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор партии |
-| `supply_item_id` | `bigint` | <Badge type="uq" /> <Badge type="fk" /> → `supply_item.id` <Badge type="nn" /> | нет | Строка поставки, образовавшая партию (связь 1:1) |
-| `source_store_id` | `bigint` | <Badge type="fk" /> → `facility.id` <Badge type="nn" /> | нет | Магазин-источник, где хранится партия |
-| `product_id` | `bigint` | <Badge type="fk" /> → `product.id` <Badge type="nn" /> | нет | Товар |
-| `qty_received` | `integer` | <Badge type="nn" /> | нет | Принятое количество партии, больше нуля |
-| `qty_sold` | `integer` | <Badge type="nn" /> | нет | Продано единиц |
-| `qty_reserved` | `integer` | <Badge type="nn" /> | нет | Зарезервировано единиц |
-| `qty_available` | `integer` | <Badge type="nn" /> | нет | Доступный остаток: `qty_received − qty_sold − qty_reserved` |
-| `unit_cost` | `numeric(12,2)` | <Badge type="nn" /> | нет | Закупочная цена единицы товара |
-
-#### `stock_location_balance`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `storage_location_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `storage_location.id` | нет | Место хранения |
-| `batch_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `stock_batch.id` | нет | Партия |
-| `qty` | `integer` | <Badge type="nn" /> | нет | Остаток партии в месте хранения, больше нуля |
-| `updated_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент последнего обновления остатка |
-
-#### `batch_count`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `batch_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `stock_batch.id` | нет | Партия (один актуальный пересчёт на партию) |
-| `qty_counted` | `integer` | <Badge type="nn" /> | нет | Фактический остаток после пересчёта сотрудником |
-| `qty_buffer` | `integer` | <Badge type="nn" /> | нет | Фактически перемещено в буфер (Б-02), по умолчанию 0 |
-| `qty_markdown` | `integer` | <Badge type="nn" /> | нет | Фактически перемещено в уценку (У-01), по умолчанию 0 |
-| `warehouse_comment` | `text` | — | да | Комментарий сотрудника к расхождению или уценке |
-| `updated_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент пересчёта |
-
-#### `batch_status`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `batch_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `stock_batch.id` | нет | Партия (один текущий статус на партию) |
-| `status` | `text` | <Badge type="nn" /> | нет | Текущий статус позиции возврата; полный перечень — в разделе State Machine |
-| `reason_code` | `text` | — | да | Причина перехода: `count_excess`, `count_zero`, `ai_doubt`, `supplier_partial` |
-| `updated_by` | `text` | — | да | Автор последнего изменения статуса |
-| `updated_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент изменения статуса |
-
-#### `batch_status_history`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор записи истории |
-| `batch_id` | `bigint` | <Badge type="fk" /> → `stock_batch.id` <Badge type="idx" /> | нет | Партия |
-| `from_status` | `text` | — | да | Предыдущий статус |
-| `to_status` | `text` | <Badge type="nn" /> | нет | Новый статус |
-| `reason_code` | `text` | — | да | Причина перехода |
-| `changed_by` | `text` | — | да | Инициатор перехода: сотрудник, планировщик или ИИ-контролёр |
-| `changed_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент перехода |
-
-### 3.3. Задание в буфер
-
-#### `buffer_task`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор задания на перемещение в буфер |
+| `id` | `bigint` | <Badge type="pk" /> <Badge type="nn" /> | нет | Идентификатор задания на перемещение в буфер |
 | `number` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Человекочитаемый номер задания |
-| `source_store_id` | `bigint` | <Badge type="fk" /> → `facility.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Магазин-источник задания |
-| `magic_token` | `text` | <Badge type="uq" /> | да | Одноразовый криптографический токен для доступа логиста склада |
-| `expires_at` | `timestamptz` | — | да | Срок действия Magic Link-ссылки |
+| `source_store_id` | `bigint` | <Badge type="fk" /> → SCM / ERP (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Магазин-источник, где находится буферная зона; внешняя контекстная ссылка |
+| `delivery_channel` | `text` | <Badge type="nn" /> | нет | Канал доставки задания складу: `magic_link` (одноразовая ссылка) или `email_document` (печатная форма документа по e-mail) |
+| `magic_token` | `text` | <Badge type="uq" /> | да | Одноразовый криптографический токен доступа по Magic Link; для канала `email_document` не используется |
+| `expires_at` | `timestamptz` | <Badge type="idx" /> <Badge type="nn" /> | нет | Срок действия ссылки или документа: момент создания + 72 часа (TTL 72h) |
 | `task_status` | `text` | <Badge type="idx" /> <Badge type="nn" /> | нет | Статус задания: `pending`, `completed`, `expired` |
-| `assigned_executor_name` | `text` | — | да | Фиксированное имя исполнителя задания на складе |
-| `assigned_at` | `timestamptz` | — | да | Момент закрепления исполнителя |
+| `created_by_employee_id` | `bigint` | <Badge type="fk" /> → HR / IDM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Инициатор задания — сотрудник МТЗ; внешняя контекстная ссылка |
+| `created_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент создания задания |
 | `submitted_at` | `timestamptz` | — | да | Момент отправки фактических данных склада |
-| `completed_manually` | `boolean` | <Badge type="nn" /> | нет | Задание завершено вручную из кабинета без ИИ-аудита |
+| `completed_at` | `timestamptz` | — | да | Момент завершения задания |
 | `audit_at` | `timestamptz` | — | да | Момент успешного применения результата ИИ-аудита; маркер идемпотентности callback |
 | `ai_summary` | `text` | — | да | Текстовое резюме ИИ-аудита для сотрудника МТЗ |
-| `has_discrepancies` | `boolean` | <Badge type="nn" /> | нет | Признак наличия расхождений по итогам аудита |
-| `requires_manual_check` | `boolean` | <Badge type="nn" /> | нет | Признак необходимости ручной проверки |
-| `created_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент создания задания |
 
-#### `buffer_task_item`
+### 3.2. Позиции задания
 
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор строки задания |
-| `buffer_task_id` | `bigint` | <Badge type="fk" /> → `buffer_task.id` <Badge type="nn" /> | нет | Задание |
-| `storage_location_id` | `bigint` | <Badge type="fk" /> → `storage_location.id` <Badge type="nn" /> | нет | Место хранения, из которого отбирается товар |
-| `location_code` | `text` | <Badge type="nn" /> | нет | Снимок кода места хранения для печатных форм и истории |
-| `line_no` | `integer` | <Badge type="uq" /> (в паре с `buffer_task_id`) <Badge type="nn" /> | нет | Номер строки в задании |
-| `plan_qty` | `integer` | <Badge type="nn" /> | нет | План к отбору, больше нуля |
-| `fact_buffer_qty` | `integer` | — | да | Факт Б-02: перемещено в буфер возврата |
-| `fact_markdown_qty` | `integer` | — | да | Факт У-01: перемещено в зону уценки |
-| `warehouse_actual_qty` | `integer` | — | да | Итоговый факт склада: `fact_buffer_qty + fact_markdown_qty` |
-| `verified_qty` | `integer` | — | да | Подтверждённое количество после ИИ-аудита |
-| `discrepancy_reason` | `varchar(32)` | — | да | Причина расхождения: `none`, `shortage`, `damaged_packaging`, `defect`, `typo_suspected`, `other` |
-| `requires_manual_check` | `boolean` | <Badge type="nn" /> | нет | Признак ручной проверки позиции |
-| `ai_note` | `text` | — | да | Пояснение ИИ по позиции |
-| `decoded_comment` | `text` | — | да | Расшифровка комментария склада |
-| `warehouse_comment` | `text` | — | да | Общий комментарий склада по позиции |
-
-#### `buffer_task_item_batch`
+#### `buffer_task_items`
 
 | Поле | Тип | Ключ и ограничения | Nullable | Описание |
 |---|---|---|---|---|
-| `buffer_task_item_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `buffer_task_item.id` | нет | Строка задания |
-| `batch_id` | `bigint` | <Badge type="pk" /> <Badge type="fk" /> → `stock_batch.id` | нет | Выделенная партия |
-| `planned_qty` | `integer` | <Badge type="nn" /> | нет | Плановое количество по данной партии в строке задания |
+| `id` | `bigint` | <Badge type="pk" /> <Badge type="nn" /> | нет | Идентификатор позиции задания |
+| `buffer_task_id` | `bigint` | <Badge type="fk" /> → `buffer_tasks.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Задание на перемещение в буфер |
+| `line_no` | `integer` | <Badge type="uq" /> (в паре с `buffer_task_id`) <Badge type="nn" /> | нет | Номер позиции в задании |
+| `sku_id` | `bigint` | <Badge type="fk" /> → PIM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Товар (SKU) по справочнику PIM; внешняя контекстная ссылка |
+| `supplier_id` | `bigint` | <Badge type="fk" /> → SRM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Поставщик позиции по справочнику SRM; внешняя контекстная ссылка |
+| `location_code` | `text` | — | да | Снимок кода места хранения (буферной зоны) на момент формирования задания |
+| `planned_qty` | `integer` | <Badge type="nn" /> | нет | Плановое количество к отбору в буфер, больше нуля |
+| `warehouse_actual_qty` | `integer` | — | да | Фактическое количество приёмки в буфер (Б-02) по данным склада |
+| `verified_qty` | `integer` | — | да | Количество, подтверждённое ИИ-агентом после аудита: `0 ≤ verified_qty ≤ warehouse_actual_qty` |
+| `reason_code` | `varchar(32)` | — | да | Причина расхождения: `none`, `shortage`, `damaged_packaging`, `defect`, `typo_suspected`, `other` |
+| `requires_manual_review` | `boolean` | <Badge type="nn" /> | нет | Признак необходимости ручной проверки позиции сотрудником МТЗ |
+| `warehouse_comment` | `text` | — | да | Комментарий склада по позиции |
+| `ai_note` | `text` | — | да | Пояснение ИИ-агента по позиции |
 
-#### `buffer_task_item_supplier`
+### 3.3. Заявки поставщику
 
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор распределения по поставщику |
-| `buffer_task_item_id` | `bigint` | <Badge type="fk" /> → `buffer_task_item.id` <Badge type="nn" /> | нет | Строка задания |
-| `supplier_id` | `bigint` | <Badge type="fk" /> → `supplier.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Поставщик |
-| `plan_qty` | `integer` | <Badge type="nn" /> | нет | План по поставщику |
-| `fact_buffer_qty` | `integer` | — | да | Факт Б-02 по поставщику |
-| `fact_markdown_qty` | `integer` | — | да | Факт У-01 по поставщику |
-| `warehouse_actual_qty` | `integer` | — | да | Итоговый факт склада по поставщику |
-| `verified_qty` | `integer` | — | да | Подтверждённое после ИИ-аудита количество по поставщику, не более плана |
-| `supplier_comment` | `text` | — | да | Комментарий склада по данному поставщику |
-
-### 3.4. Заявки и соглашения
-
-#### `return_reject_reason`
+#### `supplier_return_requests`
 
 | Поле | Тип | Ключ и ограничения | Nullable | Описание |
 |---|---|---|---|---|
-| `code` | `text` | <Badge type="pk" /> | нет | Код причины отказа |
-| `name` | `text` | <Badge type="nn" /> | нет | Наименование причины отказа для интерфейса и документов |
-| `requires_comment` | `boolean` | <Badge type="nn" /> | нет | Требуется ли комментарий при выборе причины |
-
-#### `return_request`
-
-| Поле | Тип | Ключ и ограничения | Nullable | Описание |
-|---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор заявки на возврат |
+| `id` | `bigint` | <Badge type="pk" /> <Badge type="nn" /> | нет | Идентификатор заявки на возврат поставщику |
 | `number` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Человекочитаемый номер заявки |
-| `supplier_id` | `bigint` | <Badge type="fk" /> → `supplier.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Поставщик |
-| `source_store_id` | `bigint` | <Badge type="fk" /> → `facility.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Магазин-инициатор заявки |
-| `pickup_location_id` | `bigint` | <Badge type="fk" /> → `facility.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Точка отгрузки, куда поставщик приезжает за товаром |
+| `supplier_id` | `bigint` | <Badge type="fk" /> → SRM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Поставщик; внешняя контекстная ссылка |
+| `source_store_id` | `bigint` | <Badge type="fk" /> → SCM / ERP (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Магазин-источник (инициатор заявки); внешняя контекстная ссылка |
+| `pickup_location_id` | `bigint` | <Badge type="fk" /> → SCM / ERP (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Точка отгрузки, куда поставщик приезжает за товаром; внешняя контекстная ссылка |
 | `pickup_method` | `text` | <Badge type="nn" /> | нет | Тип точки отгрузки: `store`, `rc`, `sc` |
-| `buffer_task_id` | `bigint` | <Badge type="fk" /> → `buffer_task.id` | да | Задание в буфер, послужившее планом к отбору |
+| `assigned_mtz_id` | `bigint` | <Badge type="fk" /> → HR / IDM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Ответственный сотрудник МТЗ; внешняя контекстная ссылка |
+| `supplier_contact_id` | `bigint` | <Badge type="fk" /> → SRM (external) | да | Согласующий контакт поставщика; внешняя контекстная ссылка |
+| `buffer_task_id` | `bigint` | <Badge type="fk" /> → `buffer_tasks.id` <Badge type="idx" /> | да | Задание в буфер, послужившее планом к отбору |
 | `status` | `text` | <Badge type="idx" /> <Badge type="nn" /> | нет | Статус заявки: `pending`, `in_work_retailer`, `awaiting_sov`, `completed`, `cancelled` |
-| `auto_approve_at` | `timestamptz` | — | да | Срок автосогласования заявки по умолчанию (создание + 3 дня) |
+| `auto_approve_at` | `timestamptz` | — | да | Срок автосогласования заявки (создание + 3 дня) |
 | `created_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент создания заявки |
 | `decided_at` | `timestamptz` | — | да | Момент финального решения по заявке |
 | `decided_by_name` | `text` | — | да | Автор решения: сотрудник поставщика или автосогласование |
 
-#### `return_request_item`
+### 3.4. Позиции заявки
+
+#### `supplier_return_request_items`
 
 | Поле | Тип | Ключ и ограничения | Nullable | Описание |
 |---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор строки заявки |
-| `request_id` | `bigint` | <Badge type="fk" /> → `return_request.id` <Badge type="nn" /> | нет | Заявка |
-| `line_no` | `integer` | <Badge type="uq" /> (в паре с `request_id`) <Badge type="nn" /> | нет | Номер строки в заявке |
-| `batch_id` | `bigint` | <Badge type="fk" /> → `stock_batch.id` <Badge type="idx" /> | да | Партия; не более одной активной заявки на партию |
-| `product_id` | `bigint` | <Badge type="fk" /> → `product.id` <Badge type="nn" /> | нет | Товар |
-| `qty` | `integer` | <Badge type="nn" /> | нет | Запрошено к возврату, больше нуля |
-| `qty_approved` | `integer` | — | да | Согласовано поставщиком: `0 ≤ qty_approved ≤ qty` |
+| `id` | `bigint` | <Badge type="pk" /> <Badge type="nn" /> | нет | Идентификатор позиции заявки |
+| `request_id` | `bigint` | <Badge type="fk" /> → `supplier_return_requests.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Заявка на возврат поставщику |
+| `line_no` | `integer` | <Badge type="uq" /> (в паре с `request_id`) <Badge type="nn" /> | нет | Номер позиции в заявке |
+| `sku_id` | `bigint` | <Badge type="fk" /> → PIM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Товар (SKU) по справочнику PIM; внешняя контекстная ссылка |
+| `requested_qty` | `integer` | <Badge type="nn" /> | нет | Запрошено к возврату, больше нуля |
+| `warehouse_actual_qty` | `integer` | — | да | Фактическое количество приёмки в буфер по данным склада (факт Б-02) |
+| `verified_qty` | `integer` | — | да | Количество, верифицированное ИИ-агентом: `0 ≤ verified_qty ≤ warehouse_actual_qty` |
+| `reason_code` | `varchar(32)` | — | да | Причина расхождения, классифицированная ИИ-агентом: `none`, `shortage`, `damaged_packaging`, `defect`, `typo_suspected`, `other` |
+| `requires_manual_review` | `boolean` | <Badge type="nn" /> | нет | Признак необходимости ручной проверки или подтверждения сотрудником МТЗ |
+| `approved_qty` | `integer` | — | да | Количество, согласованное поставщиком: `0 ≤ approved_qty ≤ requested_qty` |
 | `decision` | `text` | — | да | Решение поставщика: `approved` или `rejected` |
-| `reject_reason_code` | `text` | <Badge type="fk" /> → `return_reject_reason.code` | да | Причина отказа поставщика |
-| `reject_comment` | `text` | — | да | Комментарий поставщика при отказе или изменении количества |
-| `qty_change_comment` | `text` | — | да | Комментарий к скорректированному количеству |
-| `employee_decision` | `text` | — | да | Решение сотрудника при одобрении ниже порога: `confirm_sov`, `return_to_sale` |
-| `agreement_id` | `bigint` | <Badge type="fk" /> → `return_agreement.id` <Badge type="idx" /> | да | Соглашение о возврате, в которое включена строка |
+| `supplier_comment` | `text` | — | да | Комментарий поставщика при отказе или изменении количества |
+| `employee_decision` | `text` | — | да | Решение сотрудника при одобрении ниже порога: `confirm_sov` или `return_to_sale` |
+| `agreement_id` | `bigint` | <Badge type="fk" /> → `return_agreements.id` <Badge type="idx" /> | да | Соглашение о возврате, в которое включена позиция; заполняется один раз при выпуске СОВ |
 
-#### `return_agreement`
+### 3.5. Соглашения о возврате
+
+#### `return_agreements`
 
 | Поле | Тип | Ключ и ограничения | Nullable | Описание |
 |---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор соглашения о возврате (СОВ) |
+| `id` | `bigint` | <Badge type="pk" /> <Badge type="nn" /> | нет | Идентификатор соглашения о возврате (СОВ) |
 | `number` | `text` | <Badge type="uq" /> <Badge type="nn" /> | нет | Номер соглашения в формате `СВ-XXXXXX` |
 | `agreement_date` | `date` | <Badge type="idx" /> <Badge type="nn" /> | нет | Дата формирования соглашения (Europe/Moscow) |
-| `supplier_id` | `bigint` | <Badge type="fk" /> → `supplier.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Поставщик |
-| `pickup_location_id` | `bigint` | <Badge type="fk" /> → `facility.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Точка отгрузки |
+| `supplier_id` | `bigint` | <Badge type="fk" /> → SRM (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Поставщик; внешняя контекстная ссылка |
+| `pickup_location_id` | `bigint` | <Badge type="fk" /> → SCM / ERP (external) <Badge type="idx" /> <Badge type="nn" /> | нет | Точка отгрузки; внешняя контекстная ссылка |
 | `pickup_method` | `text` | <Badge type="nn" /> | нет | Тип точки отгрузки: `store`, `rc`, `sc` |
 | `total_sku` | `integer` | <Badge type="nn" /> | нет | Количество уникальных SKU в соглашении |
 | `total_qty` | `integer` | <Badge type="nn" /> | нет | Общее количество единиц к возврату |
 | `total_net` | `numeric(14,2)` | <Badge type="nn" /> | нет | Сумма без НДС |
-| `vat_rate` | `numeric(5,2)` | <Badge type="nn" /> | нет | Ставка НДС, зафиксированная на дату формирования, % |
+| `vat_rate` | `numeric(5,2)` | <Badge type="nn" /> | нет | Ставка НДС (из PIM), зафиксированная на дату формирования, % |
 | `total_vat` | `numeric(14,2)` | <Badge type="nn" /> | нет | Сумма НДС |
 | `total_gross` | `numeric(14,2)` | <Badge type="nn" /> | нет | Итоговая сумма с НДС: `total_net + total_vat` |
 | `amount_in_words` | `text` | <Badge type="nn" /> | нет | Итоговая сумма прописью на русском языке |
-| `file_path` | `text` | <Badge type="nn" /> | нет | Путь к PDF-документу в защищённом хранилище печатных форм |
-| `run_id` | `bigint` | <Badge type="fk" /> → `agreement_run.id` | да | Прогон планировщика, в рамках которого выпущено соглашение |
+| `edo_status` | `text` | <Badge type="idx" /> <Badge type="nn" /> | нет | Статус отправки в Оператор ЭДО: `pending`, `sent`, `delivered`, `signed`, `failed` |
+| `pdf_file_path` | `text` | — | да | Ссылка на PDF-документ в защищённом хранилище печатных форм; `NULL` до успешной генерации |
+| `run_id` | `bigint` | <Badge type="fk" /> → `agreement_runs.id` <Badge type="idx" /> <Badge type="nn" /> | нет | Прогон планировщика, в рамках которого выпущено соглашение |
 | `created_at` | `timestamptz` | <Badge type="nn" /> | нет | Момент фиксации соглашения |
 
-#### `agreement_run`
+### 3.6. Журнал прогонов планировщика
+
+#### `agreement_runs`
 
 | Поле | Тип | Ключ и ограничения | Nullable | Описание |
 |---|---|---|---|---|
-| `id` | `bigint` | <Badge type="pk" /> | нет | Идентификатор прогона планировщика |
+| `id` | `bigint` | <Badge type="pk" /> <Badge type="nn" /> | нет | Идентификатор прогона формирования соглашений |
+| `run_type` | `text` | <Badge type="nn" /> | нет | Тип прогона: `scheduled` (плановый по расписанию) или `catch_up` (догоняющий после пропущенного окна) |
 | `started_at` | `timestamptz` | <Badge type="idx" /> <Badge type="nn" /> | нет | Момент начала прогона |
 | `finished_at` | `timestamptz` | — | да | Момент завершения прогона |
-| `status` | `text` | <Badge type="nn" /> | нет | Статус прогона: `running`, `success`, `failed` |
+| `status` | `text` | <Badge type="idx" /> <Badge type="nn" /> | нет | Статус прогона: `running`, `success`, `failed` |
 | `groups_count` | `integer` | <Badge type="nn" /> | нет | Количество групп «поставщик × точка отгрузки» в прогоне |
-| `created_count` | `integer` | <Badge type="nn" /> | нет | Количество успешно выпущенных соглашений |
+| `created_count` | `integer` | <Badge type="nn" /> | нет | Количество сформированных документов (соглашений) |
 | `failed_count` | `integer` | <Badge type="nn" /> | нет | Количество групп с ошибкой выпуска |
 | `summary` | `jsonb` | <Badge type="nn" /> | нет | Структурированная сводка прогона: номера выпущенных соглашений и диагностика ошибок |
 
@@ -619,68 +442,83 @@ erDiagram
 
 ### 4.1. Структурные инварианты
 
-1. **Поставка и партия.** Каждая строка поставки образует ровно одну партию:
-   `supply_item.id` уникален в `stock_batch.supply_item_id`.
-2. **Размещение остатков.** Первичный ключ `stock_location_balance` —
-   `(storage_location_id, batch_id)`; количество в месте хранения строго больше нуля.
-3. **Пересчёт и статус партии.** На партию приходится не более одного актуального
-   пересчёта и одного текущего статуса; история статусов пополняется только новыми
-   записями и не перезаписывается.
-4. **Строки задания и партии.** Связь строки задания с выделенными партиями
-   реализована нормализованной сущностью `buffer_task_item_batch` с внешними
-   ключами на строку задания и партию; дублирование пары
-   «строка задания — партия» запрещено первичным ключом.
-5. **Место хранения в задании.** Строка задания ссылается на место хранения через
-   `storage_location_id`; `location_code` сохраняет снимок кода на момент
-   формирования задания.
-6. **Одна активная заявка на партию.** Для партии допускается не более одной
-   активной строки заявки на возврат; ограничение обеспечивается частичным
-   уникальным индексом по `batch_id` для активных статусов заявки.
-7. **Уникальность справочников.** Код логистического объекта, ИНН поставщика, SKU
-   товара и номер соглашения уникальны; артикул и штрихкод поставщика уникальны в
-   пределах поставщика.
+1. **Задание и позиции.** Позиция принадлежит ровно одному заданию; пара
+   `(buffer_task_id, line_no)` уникальна.
+2. **Одноразовость доступа.** `magic_token` уникален и обязателен для канала
+   `magic_link`; после истечения `expires_at` (TTL 72 часа) задание переводится в
+   `expired`, а токен не принимается.
+3. **Жизненный цикл задания.** Допустимые значения `buffer_tasks.task_status` —
+   `pending`, `completed`, `expired`; после завершения или истечения срока
+   возврат в `pending` запрещён.
+4. **Заявка и позиции.** Позиция заявки принадлежит ровно одной заявке; пара
+   `(request_id, line_no)` уникальна.
+5. **Единственное включение в СОВ.** `agreement_id` — скалярный внешний ключ
+   позиции заявки: одна позиция может быть включена не более чем в одно
+   соглашение о возврате.
+6. **Уникальность номеров.** Номера заданий, заявок и соглашений уникальны;
+   внешние референсные ключи не имеют локальных FK-ограничений и проверяются на
+   входе по контрактам мастер-систем.
+7. **Один активный прогон.** В каждый момент времени допускается не более одного
+   прогона в статусе `running`; ограничение обеспечивается блокировкой
+   (частичный уникальный индекс по активному статусу). Параллельный плановый или
+   догоняющий запуск ожидает завершения текущего.
+8. **Соглашение и прогон.** Каждое соглашение ссылается на прогон
+   (`run_id`); один прогон может выпустить несколько соглашений, по одному на
+   группу «поставщик × точка отгрузки».
 
 ### 4.2. Количественные и финансовые инварианты
 
-1. **Неотрицательность фактов.** `fact_buffer_qty`, `fact_markdown_qty`,
-   `warehouse_actual_qty`, `verified_qty`, `qty_counted`, `qty_buffer`,
-   `qty_markdown` не могут быть отрицательными.
-2. **Полнота факта склада.** `warehouse_actual_qty = fact_buffer_qty + fact_markdown_qty`
-   на уровне строки задания и распределения по поставщику.
-3. **Подтверждение ИИ.** `0 ≤ verified_qty ≤ fact_buffer_qty`; распределение
-   `verified_qty` по поставщикам не превышает плановое количество по каждому
-   поставщику.
-4. **Комментарий при расхождении.** Если `warehouse_actual_qty ≠ plan_qty`
-   (недостача или излишек) либо `fact_markdown_qty > 0`, комментарий склада
-   обязателен. Факт склада может превышать учётный остаток — излишек фиксируется
-   как расхождение и требует ручной проверки.
-5. **Согласование заявки.** Для строки заявки `qty > 0`, при
-   `decision = 'approved'` требуется `1 ≤ qty_approved ≤ qty`; при
-   `decision = 'rejected'` обязательна причина отказа, а для причин с
-   `requires_comment = true` — комментарий.
-6. **Порог согласования и СОВ.** Позиция с одобрением не ниже 70 % запрошенного
-   количества (`qty_approved × 10 ≥ qty × 7`) включается в СОВ напрямую; при
-   меньшей доле требуется решение сотрудника `confirm_sov` либо `return_to_sale`.
-   Строка заявки включается не более чем в одно соглашение.
-7. **Финансовая точность СОВ.** `total_net`, `vat_rate`, `total_vat`, `total_gross`
-   неотрицательны; `total_gross = total_net + total_vat`; арифметика выполняется
-   в десятичных числах с округлением до копеек (ROUND_HALF_UP). Суммы и ставка НДС
-   фиксируются на дату формирования соглашения и не пересчитываются при повторном
-   открытии документа.
+1. **Неотрицательность и положительный план.** `planned_qty > 0`,
+   `requested_qty > 0`; `warehouse_actual_qty`, `verified_qty`, `approved_qty` не
+   могут быть отрицательными.
+2. **Подтверждение ИИ.** `0 ≤ verified_qty ≤ warehouse_actual_qty` на уровне
+   позиции задания и позиции заявки; `verified_qty` не превышает фактическую
+   приёмку в буфер.
+3. **Комментарий при расхождении.** Если `warehouse_actual_qty ≠ planned_qty`
+   либо зафиксировано повреждение упаковки или брак, комментарий склада
+   (`warehouse_comment`) обязателен.
+4. **Согласование заявки.** Для позиции заявки `requested_qty > 0`. При
+   `decision = 'approved'` требуется `1 ≤ approved_qty ≤ requested_qty`; при
+   `decision = 'rejected'` — `approved_qty = 0` и комментарий поставщика.
+5. **Порог согласования и СОВ.** Позиция с одобрением не ниже 70 % запрошенного
+   количества (`approved_qty × 10 ≥ requested_qty × 7`) включается в СОВ
+   напрямую; при меньшей доле требуется решение сотрудника `confirm_sov` либо
+   `return_to_sale`.
+6. **Финансовая точность СОВ.** `total_net`, `vat_rate`, `total_vat`,
+   `total_gross` неотрицательны; `total_gross = total_net + total_vat`;
+   арифметика выполняется в десятичных числах с округлением до копеек
+   (ROUND_HALF_UP). Суммы и ставка НДС фиксируются на дату формирования
+   соглашения и не пересчитываются при повторном открытии документа.
+7. **Согласованность итогов.** `total_sku`, `total_qty`, `total_net`,
+   `total_vat`, `total_gross` соглашения равны агрегатам включённых в него
+   позиций заявок.
 8. **Идемпотентность выпуска.** Позиция, включённая в соглашение, не может быть
    повторно включена в другое соглашение; повторный запуск планировщика после
-   частичного сбоя обрабатывает только оставшиеся позиции.
+   частичного сбоя обрабатывает только оставшиеся позиции. Сбой генерации PDF
+   или отправки в ЭДО не откатывает соглашение и не сбрасывает `agreement_id`:
+   печатная форма перегенерируется по существующей СОВ, а статус доставки
+   сохраняется для повторной отправки.
 
 ### 4.3. Статусная модель и производные состояния
 
-- **Статус заявки** (`return_request.status`) — производное состояние по решениям
-  поставщика и статусам партий: `pending`, `in_work_retailer`, `awaiting_sov`,
-  `completed`, `cancelled`.
-- **Статус партии** (`batch_status.status`) отражает позицию в цепочке возврата:
-  от `pending` до `processing_completed`. Переходы фиксируются в
-  `batch_status_history` с указанием причины и инициатора.
-- **Завершение соглашения.** После включения позиции в СОВ партия переходит в
-  терминальный статус «Обработка завершена», а статус заявки пересчитывается.
+- **Статус задания** (`buffer_tasks.task_status`): `pending` → `completed` либо
+  `expired` при истечении срока действия ссылки или документа.
+- **Статус заявки** (`supplier_return_requests.status`) — производное состояние по
+  решениям поставщика и наличию соглашения: `pending`, `in_work_retailer`,
+  `awaiting_sov`, `completed`, `cancelled`.
+- **Статус отправки в ЭДО** (`return_agreements.edo_status`): `pending` → `sent` →
+  `delivered` → `signed`; при ошибке шлюза — `failed` с последующей повторной
+  отправкой. Смена статуса не влияет на юридическую фиксацию соглашения.
+- **Статус прогона** (`agreement_runs.status`): `running` → `success` либо
+  `failed`; частичные ошибки отражаются в счётчиках и сводке `summary`, а
+  оставшиеся позиции подхватываются следующим догоняющим прогоном.
 - **Ручное и автоматическое согласование.** Если поставщик не принял решение до
   `auto_approve_at` (создание заявки + 3 дня), заявка автоматически согласуется в
   полном объёме с автором решения «Автосогласование».
+
+Связанные разделы: [Архитектурный обзор (C4 Model)](/arch-c4) ·
+[Sequence Diagram (ключевые потоки)](/arch-sequence) ·
+[Спецификация интеграционных контрактов](/sa-contracts) ·
+[Каталог бизнес-правил](/sa-business-rules) ·
+[Архитектура ИИ-агента и LLM Gateway](/arch-ai-agent) ·
+[NFR и отказоустойчивость](/arch-nfr).
