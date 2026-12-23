@@ -1,7 +1,9 @@
 name: Deploy documentation site to production
 
-# Документация проекта «СОВ» собирается в отдельном репозитории и выгружается
-# напрямую в каталог тома Caddy на VPS (/opt/sov/docs-site/dist/sov).
+# Документация проектов (СОВ и LogPulse) собирается в общем репозитории и
+# выгружается напрямую в каталог тома Caddy на VPS:
+#   - СОВ     -> /opt/sov/docs-site/dist/sov       (docs.tefremenko.ru/sov/)
+#   - LogPulse -> /opt/sov/docs-site/dist/logpulse  (docs.tefremenko.ru/logpulse/)
 # Корневой robots.txt синхронизируется в /opt/sov/docs-site/dist/robots.txt,
 # чтобы запрет индексации сохранялся и после очистки сервера.
 on:
@@ -46,14 +48,21 @@ jobs:
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
 
           # Каталог /opt/sov/docs-site/dist является bind-mount для Caddy:
-          # синхронизируем содержимое in-place, не удаляя сам каталог.
+          # синхронизируем содержимое in-place, не удаляя сами каталоги.
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@"$SSH_HOST" \
-            "mkdir -p /opt/sov/docs-site/dist/sov"
+            "mkdir -p /opt/sov/docs-site/dist/sov /opt/sov/docs-site/dist/logpulse"
 
+          # СОВ -> dist/sov/
           rsync -az --delete --exclude '.DS_Store' --chmod=D755,F644 \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
             dist/ root@"$SSH_HOST":/opt/sov/docs-site/dist/sov/
 
+          # LogPulse -> dist/logpulse/
+          rsync -az --delete --exclude '.DS_Store' --chmod=D755,F644 \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
+            logpulse/dist/ root@"$SSH_HOST":/opt/sov/docs-site/dist/logpulse/
+
+          # Корневой robots.txt (запрет индексации для всего домена).
           rsync -az --chmod=F644 \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
             dist/robots.txt root@"$SSH_HOST":/opt/sov/docs-site/dist/robots.txt

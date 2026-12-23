@@ -6,8 +6,13 @@
   "description": "Проектная документация системы СОВ: Solution Architecture и System Analysis",
   "scripts": {
     "dev": "vitepress dev",
-    "build": "vitepress build",
-    "preview": "vitepress preview"
+    "dev:sov": "vitepress dev",
+    "dev:logpulse": "vitepress dev logpulse",
+    "build": "npm run build:sov && npm run build:logpulse",
+    "build:sov": "vitepress build",
+    "build:logpulse": "vitepress build logpulse",
+    "preview": "vitepress preview",
+    "preview:logpulse": "vitepress preview logpulse"
   },
   "devDependencies": {
     "mermaid": "^11.17.2",
